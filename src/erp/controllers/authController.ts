@@ -29,7 +29,7 @@ export const sendOtp = async (req: Request, res: Response): Promise<void> => {
             res.status(403).json({ success: false, message: 'We could not match this email to an active account. Please contact the school admin.' });
             return;
         }
-        if (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM) {
+        if (!process.env.RESEND_API_KEY) {
             res.status(503).json({ success: false, message: 'Email login is awaiting configuration.' });
             return;
         }
@@ -71,7 +71,7 @@ export const verifyOtp = async (req: Request, res: Response): Promise<void> => {
             res.status(400).json({ success: false, message: 'Enter your registered email and six-digit code.' });
             return;
         }
-        if (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM) {
+        if (!process.env.RESEND_API_KEY) {
             res.status(503).json({ success: false, message: 'Email login is awaiting configuration.' });
             return;
         }

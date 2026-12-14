@@ -15,7 +15,7 @@ export async function sendOtpEmail(email: string, otp: string) {
             'Content-Type': 'application/json'
         },
         body: JSON.stringify({
-            from: process.env.EMAIL_FROM,
+            from: 'Greenview <login@greenviewschool.in>',
             to: [email],
             subject: 'Green View login code',
             text: `Your Green View login code is ${otp}. It expires in 5 minutes. Use the most recent code. If you did not request this email, you can ignore it.`,
