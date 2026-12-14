@@ -3,7 +3,6 @@ import mongoose from 'mongoose';
 import FeeStructure from '../../model/erpModels/feeStructure';
 import Payment from '../../model/erpModels/payment';
 import StudentSession from '../../model/erpModels/studentSession';
-import { sendWhatsAppMessage } from '../services/whatsappService';
 
 const generateReceiptNo = async (): Promise<string> => {
     const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
@@ -125,73 +124,7 @@ export const makePayment = async (req: Request, res: Response): Promise<void> =>
         await session.commitTransaction();
         session.endSession();
 
-        // Send WhatsApp Payment Receipt Confirmation Notification
-        if (studentSessionDoc) {
-            try {
-                const studentSession = await StudentSession.findById(studentSessionDoc._id)
-                    .populate<{ userId: any }>('userId')
-                    .populate<{ classId: any }>('classId');
 
-                if (studentSession && studentSession.userId) {
-                    const userObj = studentSession.userId as any;
-                    const parentPhone = userObj.phone || userObj.studentProfile?.fatherMobile || userObj.studentProfile?.motherMobile;
-                    const studentName = userObj.name || 'Student';
-                    const className = (studentSession.classId as any)?.className || '';
-                    const cardNo = studentSession.cardNo || '';
-
-                    // Calculate remaining balance for student
-                    const allFees = await FeeStructure.find({ studentSessionId: studentSession._id });
-                    const feeIds = allFees.map(f => f._id);
-                    const allPayments = await Payment.find({ feeStructureId: { $in: feeIds } });
-                    const totalBilling = allFees.reduce((sum, f) => sum + (f.total || 0), 0);
-                    const totalPaid = allPayments.reduce((sum, p) => sum + (p.amountPaid || 0), 0);
-                    const remainingBal = Math.max(0, Math.round((totalBilling - totalPaid) * 100) / 100);
-
-                    const lastReceiptNo = paymentsMade[0]?.receiptNo || 'N/A';
-
-                    // --- Content Variation (Spintax) to prevent WhatsApp bans ---
-                    const greetings = ["Dear Parent,", "Respected Parent,", "Hello!", "Greetings!"];
-                    const openings = [
-                        "We have successfully received the fee payment for your ward:",
-                        "This is to confirm the receipt of fee payment for your child:",
-                        "Thank you! We have received the fee payment for your ward:",
-                        "Fee payment has been successfully recorded for your child:"
-                    ];
-                    const closings = [
-                        "Thank you for your timely payment!",
-                        "We appreciate your timely fee submission.",
-                        "Thanks for the fee payment!",
-                        "Thank you for paying the fees."
-                    ];
-                    
-                    const g = greetings[Math.floor(Math.random() * greetings.length)];
-                    const o = openings[Math.floor(Math.random() * openings.length)];
-                    const c = closings[Math.floor(Math.random() * closings.length)];
-
-                    const waMessage = `✨ *GREEN VIEW PUBLIC SCHOOL* ✨\n` +
-                        `*FEE PAYMENT RECEIPT CONFIRMATION*\n\n` +
-                        `${g}\n${o}\n\n` +
-                        `👤 *Student:* ${studentName}\n` +
-                        `🏫 *Class:* ${className}\n` +
-                        `💳 *Roll/Card No:* ${cardNo}\n` +
-                        `🧾 *Receipt No:* ${lastReceiptNo}\n` +
-                        `💰 *Amount Received:* ₹${numericAmount.toLocaleString('en-IN')}\n` +
-                        `💳 *Payment Mode:* ${paymentMode || 'CASH'}\n` +
-                        `📌 *Remaining Session Dues:* ₹${remainingBal.toLocaleString('en-IN')}\n\n` +
-                        `${c}\n` +
-                        `For queries, please contact School Accounts Counter.\n\n` +
-                        `_Green View Public School, Lower Hatwas_`;
-
-                    if (parentPhone) {
-                        sendWhatsAppMessage(parentPhone, waMessage).catch(err => {
-                            console.error('[WhatsApp] Failed to send payment confirmation:', err);
-                        });
-                    }
-                }
-            } catch (waErr) {
-                console.error('[WhatsApp] Error building payment message:', waErr);
-            }
-        }
 
         res.status(200).json({ 
             success: true, 

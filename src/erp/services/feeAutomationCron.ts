@@ -6,7 +6,6 @@ import Class from '../../model/erpModels/class';
 import FeeStructure from '../../model/erpModels/feeStructure';
 import FeeAutomationSetting from '../../model/erpModels/feeAutomationSetting';
 import FeeAutomationLog from '../../model/erpModels/feeAutomationLog';
-import { sendWhatsAppMessage } from './whatsappService';
 import { generateFeeStructuresForSession } from './feeService';
 
 export const runFeeAutomation = async (ignoreWindow = false) => {
@@ -18,7 +17,7 @@ export const runFeeAutomation = async (ignoreWindow = false) => {
             settings = await FeeAutomationSetting.create({});
         }
 
-        if (!ignoreWindow && !settings.isEnabled) {
+        if (!ignoreWindow && !(settings.sendFeeNotices || settings.isEnabled)) {
             console.log('Fee automation is disabled.');
             return;
         }
@@ -108,27 +107,7 @@ export const runFeeAutomation = async (ignoreWindow = false) => {
                         }
                     }
 
-                    if (totalDues > 0) {
-                        let msg = `Dear ${parentName},\n\nThis is a gentle reminder regarding the fee for ${user.name} (${classObj.className}).\n\n`;
-                        
-                        if (allPendingFees.length === 1 && allPendingFees[0].month === currentMonthStr) {
-                            msg += `The fee for the current month (${currentMonthStr}) has been generated. The remaining amount is Rs. ${totalDues}.\n\n`;
-                        } else {
-                            msg += `You have outstanding dues of Rs. ${totalDues}. Here is the month-by-month breakdown:\n\n${breakdownMsg}\n`;
-                        }
-                        
-                        msg += `Please clear the dues at your earliest convenience.\n\nRegards,\nGreen View Administration`;
-                        
-                        console.log(`  - 🚀 Sending WhatsApp message to: ${user.phone}`);
-                        const sendResult = await sendWhatsAppMessage(user.phone, msg);
-                        
-                        if (sendResult.success) {
-                            console.log(`  - ✅ WhatsApp message sent! Waiting 10 seconds for rate limit...`);
-                            await new Promise(resolve => setTimeout(resolve, 10000));
-                        } else {
-                            console.log(`  - ❌ Message sending failed: ${sendResult.error}`);
-                        }
-                    }
+
                 }
 
                 await FeeAutomationLog.create({

@@ -7,7 +7,7 @@ import Class from '../../model/erpModels/class';
 import StudentSession from '../../model/erpModels/studentSession';
 import { generateFeeStructuresForSession } from '../services/feeService';
 import { getNextCloudinaryInstance, getCloudinaryInstanceByName } from '../../../config/cloudinary';
-import { sendWhatsAppMessage } from '../services/whatsappService';
+import { getClassSetKey, getNextAdmissionNumber } from '../services/admissionNumberService';
 
 // Generate application ID like PR-2026-001 or SR-2026-001
 const generateAppId = async (type: 'primary' | 'senior', year: string): Promise<string> => {
@@ -110,7 +110,6 @@ export const submitApplication = async (req: Request, res: Response): Promise<vo
             const message = `Hello ${data.studentName || 'Student'},\n\nYour admission application for ${data.appliedClass} has been submitted successfully.\n\nApplication ID: ${application.applicationId}\n\nPlease visit the school with the following original documents for verification:\n1. School Leaving Certificate\n2. Previous Class Result\n3. Character Certificate\n4. Aadhaar Card copy\n5. Category Certificate (if applicable)\n6. Bank Passbook copy\n\nYou can view and download your application form here:\n${downloadLink}\n\nRegards,\nGreen View Public School`;
             
             // Fire and forget
-            sendWhatsAppMessage(data.fatherMobile, message).catch(err => console.error('Failed to send WA message on submit:', err));
         }
 
         res.status(201).json({ 
@@ -333,6 +332,10 @@ export const approveApplication = async (req: Request, res: Response): Promise<v
         }).session(session);
 
         if (!studentSession) {
+            // Assign Admission Number based on Class Set
+            const setKey = getClassSetKey(classDoc.className);
+            const assignedAdmissionNo = await getNextAdmissionNumber(setKey, session);
+
             // Generate Card No (e.g. NUR-001)
             const classPrefix = classDoc.className.substring(0, 3).toUpperCase();
             const lastStudentSession = await StudentSession.findOne({ 
@@ -354,6 +357,7 @@ export const approveApplication = async (req: Request, res: Response): Promise<v
                 sessionId: activeSession._id,
                 classId: classDoc._id,
                 cardNo,
+                admissionNo: assignedAdmissionNo,
                 station: app.station || undefined,
                 dateOfAdmission: new Date()
             });
@@ -375,7 +379,6 @@ export const approveApplication = async (req: Request, res: Response): Promise<v
         // Send WhatsApp notification
         if (app.fatherMobile) {
             const message = `Hello ${app.studentName || 'Student'},\n\nCongratulations! Your admission application (${app.applicationId}) for ${app.appliedClass} has been APPROVED.\n\nYou are now officially registered for the ${app.sessionYear} session.\n\nRegards,\nGreen View Public School`;
-            sendWhatsAppMessage(app.fatherMobile, message).catch(err => console.error('Failed to send WA message on approve:', err));
         }
 
         res.status(200).json({ 
@@ -438,7 +441,13 @@ export const getStats = async (req: Request, res: Response): Promise<void> => {
         const approved = await AdmissionApplication.countDocuments({ status: 'APPROVED' });
         const rejected = await AdmissionApplication.countDocuments({ status: 'REJECTED' });
 
-        res.status(200).json({ success: true, stats: { pending, approved, rejected } });
+        res.status(200).json({ 
+            success: true, 
+            pendingCount: pending,
+            approvedCount: approved,
+            rejectedCount: rejected,
+            stats: { pending, approved, rejected } 
+        });
     } catch (error) {
         console.error('Get stats error:', error);
         res.status(500).json({ success: false, message: 'Failed to get stats' });

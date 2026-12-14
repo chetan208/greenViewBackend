@@ -8,7 +8,7 @@ router.get('/', async (req, res) => {
     try {
         const [routes, stations] = await Promise.all([
             TransportRoute.find({ isActive: { $ne: false } }).sort({ routeName: 1 }),
-            TransportFee.find().populate('routeId').sort({ station: 1 })
+            TransportFee.find().populate('routeId').sort({ order: 1, createdAt: 1 })
         ]);
         res.status(200).json({ success: true, routes, stations });
     } catch (error) {

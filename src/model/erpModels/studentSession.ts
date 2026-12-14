@@ -6,6 +6,7 @@ export interface IStudentSession extends Document {
     classId: mongoose.Types.ObjectId;
     section?: string;
     cardNo: string;
+    admissionNo?: number;
     station?: string;
     dateOfAdmission?: Date;
 
@@ -27,6 +28,7 @@ const studentSessionSchema = new Schema<IStudentSession>({
     classId: { type: Schema.Types.ObjectId, ref: 'Class', required: true },
     section: String,
     cardNo: { type: String, required: true },
+    admissionNo: { type: Number },
     station: String,
     dateOfAdmission: Date,
 
@@ -42,6 +44,7 @@ const studentSessionSchema = new Schema<IStudentSession>({
 studentSessionSchema.index({ userId: 1, sessionId: 1 }, { unique: true });
 studentSessionSchema.index({ classId: 1, sessionId: 1 });
 studentSessionSchema.index({ cardNo: 1, sessionId: 1 }, { unique: true });
+studentSessionSchema.index({ admissionNo: 1 });
 
 const StudentSession = mongoose.model<IStudentSession>('StudentSession', studentSessionSchema);
 export default StudentSession;

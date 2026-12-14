@@ -13,7 +13,7 @@ export interface ITransportFee extends Document {
 }
 
 const transportFeeSchema = new Schema<ITransportFee>({
-    station: { type: String, required: true, unique: true },
+    station: { type: String, required: true },
     amount: { type: Number, default: 0 },
     routeId: { type: Schema.Types.ObjectId, ref: 'TransportRoute' },
     routeNumber: { type: String },
@@ -21,6 +21,8 @@ const transportFeeSchema = new Schema<ITransportFee>({
     pickupTime: { type: String },
     order: { type: Number, default: 0 },
 }, { timestamps: true });
+
+transportFeeSchema.index({ routeId: 1, station: 1 }, { unique: true });
 
 const TransportFee = mongoose.model<ITransportFee>('TransportFee', transportFeeSchema);
 export default TransportFee;

@@ -3,6 +3,8 @@ import FeeStructure from '../../model/erpModels/feeStructure';
 import Payment from '../../model/erpModels/payment';
 import Session from '../../model/erpModels/session';
 import StudentSession from '../../model/erpModels/studentSession';
+import User from '../../model/erpModels/user';
+import Class from '../../model/erpModels/class';
 import { generateFeeStructuresForSession, syncUnpaidStudentFees } from '../services/feeService';
 
 export const getStudentFees = async (req: Request, res: Response): Promise<void> => {
@@ -174,9 +176,21 @@ export const getFeeStats = async (req: Request, res: Response): Promise<void> =>
         const currentPendingList = Array.from(currentPendingMap.values());
         const prevPendingList = Array.from(prevPendingMap.values());
 
+        // Get total collection for all fee structures belonging to this session
+        const allSessionStudentSessions = await StudentSession.find({ sessionId: sessionRecord._id }).select('_id');
+        const allSessionStudentSessionIds = allSessionStudentSessions.map(s => s._id);
+        const allSessionFeeStructures = await FeeStructure.find({ studentSessionId: { $in: allSessionStudentSessionIds } }).select('_id');
+        const allSessionFeeIds = allSessionFeeStructures.map(f => f._id);
+        const allPayments = await Payment.find({ feeStructureId: { $in: allSessionFeeIds } }).select('amountPaid');
+        const totalCollected = allPayments.reduce((sum, p) => sum + (p.amountPaid || 0), 0);
+
+        const allPendingStudentIds = new Set([...currentPendingMap.keys(), ...prevPendingMap.keys()]);
+
         res.status(200).json({ 
             success: true, 
             totalStudents,
+            totalCollected,
+            pendingCount: allPendingStudentIds.size,
             currentPendingCount: currentPendingList.length,
             prevPendingCount: prevPendingList.length,
             currentPendingList,
@@ -190,10 +204,207 @@ export const getFeeStats = async (req: Request, res: Response): Promise<void> =>
 
 export const getIncomeAnalysis = async (req: Request, res: Response): Promise<void> => {
     try {
-        // Implementation for month/class wise income report
-        res.status(501).json({ success: false, message: 'Analysis pending implementation' });
-    } catch (error) {
-        res.status(500).json({ success: false, message: 'Failed to get analysis' });
+        const { session } = req.query;
+        let targetSession: any = null;
+        if (session) {
+            targetSession = await Session.findOne({ 
+                $or: [
+                    { year: session },
+                    { year: (session as string).replace(/(\d{4})-(\d{4})/, (m, y1, y2) => `${y1}-${y2.substring(2)}`) },
+                    { year: (session as string).replace(/(\d{4})-(\d{2})/, (m, y1, y2) => `${y1}-20${y2}`) }
+                ]
+            });
+        } else {
+            targetSession = (await Session.findOne({ isActive: true })) || (await Session.findOne().sort({ year: -1 }));
+        }
+
+        if (!targetSession) {
+            res.status(404).json({ success: false, message: "Session not found" });
+            return;
+        }
+
+        // 1. Fetch all student sessions for this academic session
+        const studentSessions = await StudentSession.find({ sessionId: targetSession._id })
+            .populate({ path: 'userId', select: 'name phone studentProfile' })
+            .populate({ path: 'classId', select: 'className' });
+
+        if (!studentSessions || studentSessions.length === 0) {
+            res.status(200).json({ success: true, data: [] });
+            return;
+        }
+
+        const studentSessionIds = studentSessions.map(s => s._id);
+
+        // 2. Fetch all fee structures for these student sessions
+        const feeStructures = await FeeStructure.find({ studentSessionId: { $in: studentSessionIds } });
+        const feeStructureIds = feeStructures.map(f => f._id);
+
+        // 3. Fetch all payments for these fee structures
+        const payments = await Payment.find({ feeStructureId: { $in: feeStructureIds } });
+
+        // Map total payments by feeStructureId
+        const paymentsByFeeId = new Map<string, number>();
+        payments.forEach(p => {
+            const fId = p.feeStructureId.toString();
+            paymentsByFeeId.set(fId, (paymentsByFeeId.get(fId) || 0) + (p.amountPaid || 0));
+        });
+
+        // Group fee structures by studentSessionId
+        const feesByStudentSession = new Map<string, any[]>();
+        feeStructures.forEach(f => {
+            const sId = f.studentSessionId.toString();
+            if (!feesByStudentSession.has(sId)) {
+                feesByStudentSession.set(sId, []);
+            }
+            feesByStudentSession.get(sId)!.push(f);
+        });
+
+        // Academic month order
+        const monthOrder = ["April", "May", "June", "July", "August", "September", "October", "November", "December", "January", "February", "March"];
+        const classOrder = ["Nursery", "LKG", "UKG", "1st", "2nd", "3rd", "4th", "5th", "6th", "7th", "8th", "9th", "10th", "11th", "12th"];
+
+        const getMonthName = (monthStr: string) => monthStr.split('-')[0].trim();
+        const getMonthIndex = (monthStr: string) => {
+            const name = getMonthName(monthStr);
+            const idx = monthOrder.indexOf(name);
+            return idx >= 0 ? idx : 999;
+        };
+
+        const monthsMap: Record<string, any> = {};
+
+        studentSessions.forEach(stSession => {
+            const sId = stSession._id.toString();
+            const user = stSession.userId as any;
+            const classObj = stSession.classId as any;
+            const className = classObj?.className || 'Unknown';
+            const studentName = user?.name || 'Student';
+            const cardNo = stSession.cardNo || '';
+            const contactNo = user?.phone || user?.studentProfile?.fatherMobile || user?.studentProfile?.motherMobile || '';
+            const studentFees = feesByStudentSession.get(sId) || [];
+
+            studentFees.forEach(fee => {
+                const monthKey = fee.month;
+
+                if (!monthsMap[monthKey]) {
+                    monthsMap[monthKey] = {
+                        month: monthKey,
+                        totalDemand: 0,
+                        totalPaid: 0,
+                        totalPending: 0,
+                        classes: {} as Record<string, any>,
+                        unpaidStudents: [] as any[]
+                    };
+                }
+
+                const mData = monthsMap[monthKey];
+                const demand = fee.total || 0;
+                const paid = paymentsByFeeId.get(fee._id.toString()) || 0;
+                const pending = Math.max(0, Math.round((demand - paid) * 100) / 100);
+
+                mData.totalDemand = Math.round((mData.totalDemand + demand) * 100) / 100;
+                mData.totalPaid = Math.round((mData.totalPaid + paid) * 100) / 100;
+                mData.totalPending = Math.round((mData.totalPending + pending) * 100) / 100;
+
+                if (fee.status !== "PAID" && pending > 0) {
+                    mData.unpaidStudents.push({
+                        id: stSession._id.toString(),
+                        userId: user?._id?.toString(),
+                        name: studentName,
+                        cardNo,
+                        className,
+                        contactNo,
+                        demand,
+                        paid,
+                        pending,
+                        status: fee.status
+                    });
+                }
+
+                if (!mData.classes[className]) {
+                    mData.classes[className] = {
+                        className,
+                        demand: 0,
+                        paid: 0,
+                        pending: 0,
+                        studentCount: 0,
+                        paidCount: 0,
+                        partialCount: 0,
+                        pendingCount: 0
+                    };
+                }
+
+                const cData = mData.classes[className];
+                cData.demand = Math.round((cData.demand + demand) * 100) / 100;
+                cData.paid = Math.round((cData.paid + paid) * 100) / 100;
+                cData.pending = Math.round((cData.pending + pending) * 100) / 100;
+                cData.studentCount += 1;
+
+                if (fee.status === "PAID" || pending <= 0) {
+                    cData.paidCount += 1;
+                } else if (fee.status === "PARTIALLY_PAID" || paid > 0) {
+                    cData.partialCount += 1;
+                } else {
+                    cData.pendingCount += 1;
+                }
+            });
+        });
+
+        const formattedData = Object.values(monthsMap).map(mData => {
+            const classesArr = Object.values(mData.classes).sort((a: any, b: any) => {
+                const idxA = classOrder.indexOf(a.className);
+                const idxB = classOrder.indexOf(b.className);
+                if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+                if (idxA !== -1) return -1;
+                if (idxB !== -1) return 1;
+                return a.className.localeCompare(b.className);
+            });
+
+            const sortedUnpaid = [...mData.unpaidStudents].sort((a, b) => {
+                const aNum = parseInt(a.cardNo);
+                const bNum = parseInt(b.cardNo);
+                if (!isNaN(aNum) && !isNaN(bNum)) {
+                    return aNum - bNum;
+                }
+                return (a.cardNo || "").localeCompare(b.cardNo || "");
+            });
+
+            return {
+                ...mData,
+                classes: classesArr,
+                unpaidStudents: sortedUnpaid
+            };
+        });
+
+        // Sort months in academic calendar order (April to March)
+        formattedData.sort((a, b) => {
+            return getMonthIndex(a.month) - getMonthIndex(b.month);
+        });
+
+        // Calculate cumulative demand: current month fee + all previous months' pending
+        let carryForwardPending = 0;
+        const classCarryForward: Record<string, number> = {};
+
+        for (const mData of formattedData) {
+            mData.monthDemand = mData.totalDemand;
+            mData.cumulativeDemand = Math.round((mData.totalDemand + carryForwardPending) * 100) / 100;
+
+            for (const cls of mData.classes) {
+                const prevPending = classCarryForward[cls.className] || 0;
+                cls.monthDemand = cls.demand;
+                cls.cumulativeDemand = Math.round((cls.demand + prevPending) * 100) / 100;
+                classCarryForward[cls.className] = Math.round((prevPending + cls.pending) * 100) / 100;
+            }
+
+            carryForwardPending = Math.round((carryForwardPending + mData.totalPending) * 100) / 100;
+        }
+
+        res.status(200).json({
+            success: true,
+            data: formattedData
+        });
+    } catch (error: any) {
+        console.error("Error in getIncomeAnalysis:", error);
+        res.status(500).json({ success: false, message: error.message || "Internal server error" });
     }
 };
 

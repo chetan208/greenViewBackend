@@ -28,8 +28,6 @@ import admissionRoutes from './erp/routes/admissionRoutes';
 import erpRoutes from './erp/routes/index';
 import feeRoutes from './erp/routes/feeRoutes';
 import stationPublicRoutes from './erp/routes/stationPublic';
-import whatsappRoutes from './erp/routes/whatsappRoutes';
-import { initWhatsApp } from './erp/services/whatsappService';
 import { initFeeAutomationCron } from './erp/services/feeAutomationCron';
 import { ensureCurrentSession, initSessionCron } from './erp/services/sessionManager';
 
@@ -86,9 +84,12 @@ app.use('/api/', limiter);
 const otpLimiter = rateLimit({
     windowMs: 60 * 60 * 1000, // 1 hour
     max: 5, // Limit each IP to 5 OTP requests per hour
-    message: 'Too many OTP requests from this IP, please try again after an hour.'
+    message: { success: false, message: 'Too many OTP requests. Try again after an hour.' }
 });
 app.use('/api/auth/send-otp', otpLimiter);
+app.use('/api/auth/verify-otp', rateLimit({ windowMs: 5 * 60 * 1000, max: 25,
+    message: { success: false, message: 'Too many verification attempts. Try again in five minutes.' }
+}));
 
 app.use(express.json());
 app.use(cookieParser());
@@ -103,8 +104,8 @@ app.use('/api/top-results', topResultRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/admissions', admissionRoutes);
 app.use('/api/erp', erpRoutes);
-app.use('/api/erp/whatsapp', whatsappRoutes);
 app.use('/api/fees', feeRoutes);
+app.use('/api/erp/fees', feeRoutes);
 import paymentRoutes from './erp/routes/paymentRoutes';
 app.use('/api/payments', paymentRoutes);
 app.use('/api/stations', stationPublicRoutes);
@@ -131,8 +132,7 @@ app.listen(PORT, async () => {
     // Auto-create academic session if it doesn't exist
     await ensureCurrentSession();
 
-    // Initialize WhatsApp and Cron Automation
-    initWhatsApp();
+    // Initialize Cron Automation
     initFeeAutomationCron();
     initSessionCron();
 });

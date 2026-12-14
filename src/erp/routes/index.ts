@@ -6,9 +6,12 @@ import sessionRoutes from './sessionRoutes';
 import stationRoutes from './stationRoutes';
 import routeRoutes from './routeRoutes';
 import feeAutomationRoutes from './feeAutomationRoutes';
+import { getDashboardStats } from '../controllers/dashboardController';
+import { isAuthenticated } from '../middlewares/authMiddleware';
 
 const router = express.Router();
 
+router.get('/dashboard-stats', isAuthenticated, getDashboardStats);
 router.use('/students', studentRoutes);
 router.use('/teachers', teacherRoutes);
 router.use('/classes', classRoutes);

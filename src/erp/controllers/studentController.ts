@@ -5,9 +5,11 @@ import Session from '../../model/erpModels/session';
 import Class from '../../model/erpModels/class';
 import StudentSession from '../../model/erpModels/studentSession';
 import FeeStructure from '../../model/erpModels/feeStructure';
+import Payment from '../../model/erpModels/payment';
+import AdmissionCounter from '../../model/erpModels/admissionCounter';
 import { generateFeeStructuresForSession, syncPendingFeesAfterDiscountUpdate } from '../services/feeService';
+import { getClassSetKey, getNextAdmissionNumber, peekNextAdmissionNumber } from '../services/admissionNumberService';
 
-import { sendWhatsAppMessage } from '../services/whatsappService';
 
 export const createStudent = async (req: Request, res: Response): Promise<void> => {
     const session = await mongoose.startSession();
@@ -114,7 +116,22 @@ export const createStudent = async (req: Request, res: Response): Promise<void> 
             await user.save({ session });
         }
 
-        // 2. Create StudentSession
+        // 2. Assign Admission Number based on Class Set
+        const setKey = getClassSetKey(classDoc.className);
+        let assignedAdmissionNo: number;
+        if (data.admissionNo !== undefined && data.admissionNo !== null && data.admissionNo !== '' && !isNaN(Number(data.admissionNo))) {
+            assignedAdmissionNo = Number(data.admissionNo);
+            // Sync counter if manual number is higher
+            await AdmissionCounter.findOneAndUpdate(
+                { setKey },
+                { $max: { lastNumber: assignedAdmissionNo } },
+                { upsert: true, session }
+            );
+        } else {
+            assignedAdmissionNo = await getNextAdmissionNumber(setKey, session);
+        }
+
+        // 3. Create StudentSession
         const classPrefix = classDoc.className.substring(0, 3).toUpperCase();
         const lastStudentSession = await StudentSession.findOne({ 
             sessionId: activeSession._id,
@@ -136,6 +153,7 @@ export const createStudent = async (req: Request, res: Response): Promise<void> 
             classId: classDoc._id,
             section: data.section,
             cardNo,
+            admissionNo: assignedAdmissionNo,
             dateOfAdmission: data.admissionDate ? new Date(data.admissionDate) : (data.dateOfAdmission ? new Date(data.dateOfAdmission) : new Date()),
             station: data.station,
             discountTuition: data.discountTuition || 0,
@@ -157,11 +175,7 @@ export const createStudent = async (req: Request, res: Response): Promise<void> 
         await session.commitTransaction();
         session.endSession();
 
-        // Send WhatsApp Admission Notification
-        const message = `Dear ${data.fatherName || 'Parent'},\n\nYour child ${data.studentName} has been successfully admitted to Green View School in ${classDoc.className}.\n\nThank you for choosing Green View School!`;
-        sendWhatsAppMessage(data.fatherMobile, message).catch(err => {
-            console.error("Failed to send admission WhatsApp message:", err);
-        });
+
 
         res.status(201).json({ success: true, message: 'Student created successfully', user, studentSession });
     } catch (error: any) {
@@ -174,10 +188,12 @@ export const createStudent = async (req: Request, res: Response): Promise<void> 
 
 export const getStudents = async (req: Request, res: Response): Promise<void> => {
     try {
-        const searchStr = req.query.search ? String(req.query.search) : '';
+        const searchStr = req.query.search ? String(req.query.search).trim() : '';
         const classIdStr = req.query.classId ? String(req.query.classId) : '';
         const sessionStr = req.query.session ? String(req.query.session) : '';
-        const limit = Math.max(1, parseInt(String(req.query.limit || 50)) || 50);
+        const page = Math.max(1, parseInt(String(req.query.page || 1)) || 1);
+        const rawLimit = req.query.limit !== undefined ? parseInt(String(req.query.limit)) : 20;
+        const limit = isNaN(rawLimit) ? 20 : rawLimit;
 
         let activeSessionId: string | null = sessionStr || null;
 
@@ -195,20 +211,52 @@ export const getStudents = async (req: Request, res: Response): Promise<void> =>
         const filter: any = { sessionId: activeSessionId };
         if (classIdStr) filter.classId = classIdStr;
 
-        const studentSessions = await StudentSession.find(filter)
-            .populate({
-                path: 'userId',
-                match: searchStr ? { name: { $regex: searchStr, $options: 'i' } } : {},
-                select: '-otp -otpExpiry'
-            })
-            .populate('classId', 'className')
-            .limit(Number(limit))
-            .exec();
+        // Search strictly on Student Name OR Admission Number
+        if (searchStr) {
+            const isNumeric = /^\d+$/.test(searchStr);
+            const matchingUsers = await User.find({ 
+                role: 'student', 
+                name: { $regex: searchStr, $options: 'i' } 
+            }).select('_id');
+            const userIds = matchingUsers.map(u => u._id);
 
-        // Filter out those where userId is null (did not match search)
+            if (isNumeric) {
+                const searchNum = parseInt(searchStr, 10);
+                filter.$or = [
+                    { admissionNo: searchNum },
+                    { userId: { $in: userIds } }
+                ];
+            } else {
+                filter.userId = { $in: userIds };
+            }
+        }
+
+        const total = await StudentSession.countDocuments(filter);
+
+        let query = StudentSession.find(filter)
+            .populate('userId', '-otp -otpExpiry')
+            .populate('classId', 'className')
+            .sort({ admissionNo: 1, cardNo: 1, createdAt: 1 });
+
+        if (limit > 0) {
+            const skip = (page - 1) * limit;
+            query = query.skip(skip).limit(limit);
+        }
+
+        const studentSessions = await query.exec();
         const validSessions = studentSessions.filter(s => s.userId != null);
 
-        res.status(200).json({ success: true, students: validSessions });
+        res.status(200).json({ 
+            success: true, 
+            students: validSessions,
+            total,
+            pagination: { 
+                total, 
+                page, 
+                limit: limit > 0 ? limit : total,
+                pages: limit > 0 ? Math.ceil(total / limit) : 1
+            }
+        });
     } catch (error) {
         console.error('Get students error:', error);
         res.status(500).json({ success: false, message: 'Failed to get students' });
@@ -312,6 +360,10 @@ export const updateStudent = async (req: Request, res: Response): Promise<void> 
             }
         });
 
+        if (data.admissionNo !== undefined) {
+            studentSession.admissionNo = data.admissionNo ? Number(data.admissionNo) : undefined;
+        }
+
         // if classId is updated
         if (data.classId && data.classId !== (studentSession.classId as any)._id.toString()) {
             studentSession.classId = new mongoose.Types.ObjectId(data.classId);
@@ -346,22 +398,199 @@ export const updateStudent = async (req: Request, res: Response): Promise<void> 
 };
 
 export const deleteStudent = async (req: Request, res: Response): Promise<void> => {
+    const session = await mongoose.startSession();
+    session.startTransaction();
     try {
-        // Implement deleting StudentSession and cascading FeeStructures/Payments
-        res.status(501).json({ success: false, message: 'Delete student pending implementation' });
-    } catch (error) {
+        const studentSession = await StudentSession.findById(req.params.id).session(session);
+        if (!studentSession) {
+            await session.abortTransaction();
+            session.endSession();
+            res.status(404).json({ success: false, message: 'Student session not found' });
+            return;
+        }
+
+        // Delete associated fee structures and payments
+        const feeStructures = await FeeStructure.find({ studentSessionId: studentSession._id }).session(session);
+        const feeStructureIds = feeStructures.map(f => f._id);
+
+        await Payment.deleteMany({ feeStructureId: { $in: feeStructureIds } }).session(session);
+        await FeeStructure.deleteMany({ studentSessionId: studentSession._id }).session(session);
+        await StudentSession.findByIdAndDelete(studentSession._id).session(session);
+
+        // Check if user has any other student sessions
+        const remainingSessions = await StudentSession.countDocuments({ userId: studentSession.userId }).session(session);
+        if (remainingSessions === 0) {
+            await User.findByIdAndDelete(studentSession.userId).session(session);
+        }
+
+        await session.commitTransaction();
+        session.endSession();
+        res.status(200).json({ success: true, message: 'Student deleted successfully' });
+    } catch (error: any) {
+        await session.abortTransaction();
+        session.endSession();
         console.error('Delete student error:', error);
-        res.status(500).json({ success: false, message: 'Failed to delete student' });
+        res.status(500).json({ success: false, message: 'Failed to delete student', error: error.message });
     }
 };
 
 export const promoteStudent = async (req: Request, res: Response): Promise<void> => {
+    const session = await mongoose.startSession();
+    session.startTransaction();
+
     try {
-        // Implement promotion logic: lookup next class, calculate dues, create new session
-        res.status(501).json({ success: false, message: 'Promote student pending implementation' });
-    } catch (error) {
+        const { id } = req.params;
+        const { nextClassId, targetSessionYear } = req.body;
+
+        if (!nextClassId) {
+            await session.abortTransaction();
+            session.endSession();
+            res.status(400).json({ success: false, message: 'Next class ID is required' });
+            return;
+        }
+
+        const currentStudentSession = await StudentSession.findById(id)
+            .populate('classId')
+            .populate('sessionId')
+            .session(session);
+
+        if (!currentStudentSession) {
+            await session.abortTransaction();
+            session.endSession();
+            res.status(404).json({ success: false, message: 'Current student session not found' });
+            return;
+        }
+
+        const nextClassDoc = await Class.findById(nextClassId).session(session);
+        if (!nextClassDoc) {
+            await session.abortTransaction();
+            session.endSession();
+            res.status(404).json({ success: false, message: 'Target class not found' });
+            return;
+        }
+
+        // Determine target session
+        let targetYear = targetSessionYear;
+        if (!targetYear) {
+            const currentYearStr = (currentStudentSession.sessionId as any)?.year || '';
+            const parts = currentYearStr.split('-');
+            if (parts.length === 2) {
+                const startYear = parseInt(parts[0], 10);
+                const nextStart = startYear + 1;
+                const nextEnd = (startYear + 2).toString().slice(-2);
+                targetYear = `${nextStart}-${nextEnd}`;
+            }
+        }
+
+        if (!targetYear) {
+            await session.abortTransaction();
+            session.endSession();
+            res.status(400).json({ success: false, message: 'Could not determine target academic session' });
+            return;
+        }
+
+        let targetSessionDoc = await Session.findOne({ year: targetYear }).session(session);
+        if (!targetSessionDoc) {
+            targetSessionDoc = new Session({
+                year: targetYear,
+                isActive: false,
+                admissionsOpen: false
+            });
+            await targetSessionDoc.save({ session });
+        }
+
+        // Check if student is already in target session
+        const existingTargetSession = await StudentSession.findOne({
+            userId: currentStudentSession.userId,
+            sessionId: targetSessionDoc._id
+        }).session(session);
+
+        if (existingTargetSession) {
+            await session.abortTransaction();
+            session.endSession();
+            res.status(400).json({ success: false, message: `Student is already enrolled in session ${targetYear}` });
+            return;
+        }
+
+        // Determine Admission Number based on set comparison
+        const currentClassName = (currentStudentSession.classId as any)?.className || '';
+        const currentSet = getClassSetKey(currentClassName);
+        const targetSet = getClassSetKey(nextClassDoc.className);
+
+        let targetAdmissionNo: number;
+        if (currentSet === targetSet && currentStudentSession.admissionNo) {
+            // Same set: keep existing admission number
+            targetAdmissionNo = currentStudentSession.admissionNo;
+        } else {
+            // Set changed or student did not have an admission number: assign new admission number from target set
+            targetAdmissionNo = await getNextAdmissionNumber(targetSet, session);
+        }
+
+        // Generate new cardNo for target class and session
+        const classPrefix = nextClassDoc.className.substring(0, 3).toUpperCase();
+        const lastStudentSession = await StudentSession.findOne({
+            sessionId: targetSessionDoc._id,
+            cardNo: new RegExp(`^${classPrefix}-`)
+        }).sort({ cardNo: -1 }).session(session);
+
+        let nextCardNum = 1;
+        if (lastStudentSession) {
+            const parts = lastStudentSession.cardNo.split('-');
+            if (parts.length > 1) {
+                nextCardNum = parseInt(parts[1], 10) + 1;
+            }
+        }
+        const newCardNo = `${classPrefix}-${nextCardNum.toString().padStart(3, '0')}`;
+
+        // Calculate unpaid dues from current session
+        const pendingFeeStructures = await FeeStructure.find({
+            studentSessionId: currentStudentSession._id,
+            status: { $in: ['PENDING', 'PARTIALLY_PAID'] }
+        }).session(session);
+
+        let previousDuesTotal = 0;
+        for (const fee of pendingFeeStructures) {
+            const payments = await Payment.find({ feeStructureId: fee._id }).session(session);
+            const paid = payments.reduce((sum, p) => sum + (p.amountPaid || 0), 0);
+            previousDuesTotal += Math.max(0, fee.total - paid);
+        }
+
+        const newStudentSession = new StudentSession({
+            userId: currentStudentSession.userId,
+            sessionId: targetSessionDoc._id,
+            classId: nextClassDoc._id,
+            section: currentStudentSession.section,
+            cardNo: newCardNo,
+            admissionNo: targetAdmissionNo,
+            station: currentStudentSession.station,
+            dateOfAdmission: currentStudentSession.dateOfAdmission || new Date(),
+            discountTuition: currentStudentSession.discountTuition || 0,
+            discountBus: currentStudentSession.discountBus || 0,
+            discountAdmission: currentStudentSession.discountAdmission || 0,
+            discountAnnual: currentStudentSession.discountAnnual || 0,
+            discountExam: currentStudentSession.discountExam || 0,
+            discountComputer: currentStudentSession.discountComputer || 0,
+            previousSessionDues: previousDuesTotal
+        });
+
+        await newStudentSession.save({ session });
+
+        // Generate fee structures for target session starting from April (index 0)
+        await generateFeeStructuresForSession(newStudentSession, nextClassDoc.className, 0, previousDuesTotal);
+
+        await session.commitTransaction();
+        session.endSession();
+
+        res.status(200).json({
+            success: true,
+            message: `Student promoted successfully to ${nextClassDoc.className} for session ${targetYear}`,
+            studentSession: newStudentSession
+        });
+    } catch (error: any) {
+        await session.abortTransaction();
+        session.endSession();
         console.error('Promote student error:', error);
-        res.status(500).json({ success: false, message: 'Failed to promote student' });
+        res.status(500).json({ success: false, message: 'Failed to promote student', error: error.message });
     }
 };
 
@@ -400,7 +629,10 @@ export const getNextRollNo = async (req: Request, res: Response): Promise<void> 
         }
         
         const cardNo = `${classPrefix}-${nextCardNum.toString().padStart(3, '0')}`;
-        res.status(200).json({ success: true, cardNo });
+        const setKey = getClassSetKey(classDoc.className);
+        const nextAdmissionNo = await peekNextAdmissionNumber(setKey);
+
+        res.status(200).json({ success: true, cardNo, rollNo: cardNo, nextAdmissionNo, classSet: setKey });
     } catch (error) {
         console.error('Get next roll no error:', error);
         res.status(500).json({ success: false, message: 'Failed to generate roll no' });
