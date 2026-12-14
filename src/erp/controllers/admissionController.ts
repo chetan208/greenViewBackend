@@ -271,15 +271,8 @@ export const approveApplication = async (req: Request, res: Response): Promise<v
         }
 
         if (!user) {
-            let phoneToUse = app.fatherMobile;
-            const existingPhoneUser = await User.findOne({ phone: phoneToUse }).session(session);
-            if (existingPhoneUser) {
-                // Sibling already registered with this phone number, append aadhaar to bypass unique constraint
-                phoneToUse = `${app.fatherMobile}_${app.aadhaarNumber || app._id.toString()}`;
-            }
-
             user = new User({
-                phone: phoneToUse,
+                phone: app.fatherMobile,
                 role: 'student',
                 name: app.studentName,
                 photoUrl: finalPhotoUrl,

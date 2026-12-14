@@ -60,7 +60,9 @@ export const createStudent = async (req: Request, res: Response): Promise<void> 
 
         // 1. Create or Find User
         const phone = data.contactNo || data.fatherMobile;
-        let user = await User.findOne({ phone: phone }).session(session);
+        let user = data.aadhaarNumber
+            ? await User.findOne({ role: 'student', 'studentProfile.aadhaarNumber': data.aadhaarNumber }).session(session)
+            : null;
         
         let photoUrl = data.photoUrl;
         let photoPublicId = data.photoPublicId;

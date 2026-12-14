@@ -2,9 +2,9 @@ import { createHmac, randomInt } from 'node:crypto';
 
 export const generateOtp = () => randomInt(100000, 1000000).toString();
 
-export function emailOtpDigest(email: string, otp: string) {
+export function emailOtpDigest(email: string, otp: string, purpose: 'setup' | 'reset') {
     return createHmac('sha256', process.env.RESEND_API_KEY!)
-        .update(`staff-login|${email}|${otp}`).digest('hex');
+        .update(`password-${purpose}|${email}|${otp}`).digest('hex');
 }
 
 export async function sendOtpEmail(email: string, otp: string) {
@@ -27,8 +27,8 @@ export async function sendOtpEmail(email: string, otp: string) {
         <div style="font: bold 24px Georgia,serif">Green View School</div>
       </td></tr>
       <tr><td style="padding:28px 24px">
-        <h1 style="margin:0 0 12px;font-size:23px">Your sign-in code</h1>
-        <p style="margin:0 0 20px;font-size:16px;line-height:1.5">Enter this code on the login page to continue.</p>
+        <h1 style="margin:0 0 12px;font-size:23px">Verify your email</h1>
+        <p style="margin:0 0 20px;font-size:16px;line-height:1.5">Enter this code to set your Green View password.</p>
         <div style="background:#edf6ef;border:1px solid #c7dfce;border-radius:8px;padding:18px 8px;text-align:center;font:bold 32px 'Courier New',monospace;letter-spacing:5px;color:#174b3a">${otp}</div>
         <p style="margin:16px 0 0;font-size:14px;line-height:1.5">Your code expires in <strong>5 minutes</strong>. If you requested another code, use the most recent one.</p>
       </td></tr>

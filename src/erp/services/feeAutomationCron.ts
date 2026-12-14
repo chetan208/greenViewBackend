@@ -78,12 +78,13 @@ export const runFeeAutomation = async (ignoreWindow = false) => {
             const classObj: any = studentSession.classId;
             
             try {
-                if (!user || !user.phone || !user.studentProfile) continue;
+                if (!user || !classObj) continue;
 
                 console.log(`\n👉 Processing student: ${user.name} (SessionID: ${studentSession._id})`);
                 
                 // Ensure fee structure exists for current month (handled by generateFeeStructuresForSession internally if not exist)
-                await generateFeeStructuresForSession(studentSession, classObj.className, 0, 0);
+                await generateFeeStructuresForSession(studentSession, classObj.className, undefined, studentSession.previousSessionDues || 0);
+                if (!user.phone || !user.studentProfile) continue;
 
                 const allPendingFees = await FeeStructure.find({
                     studentId: user._id,

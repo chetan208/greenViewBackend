@@ -206,6 +206,10 @@ export const getIncomeAnalysis = async (req: Request, res: Response): Promise<vo
     try {
         const { session } = req.query;
         let targetSession: any = null;
+        if (session !== undefined && typeof session !== 'string') {
+            res.status(400).json({ success: false, message: 'Invalid session' });
+            return;
+        }
         if (session) {
             targetSession = await Session.findOne({ 
                 $or: [

@@ -4,9 +4,9 @@ import FeeStructure from '../../model/erpModels/feeStructure';
 import Payment from '../../model/erpModels/payment';
 import StudentSession from '../../model/erpModels/studentSession';
 
-const generateReceiptNo = async (): Promise<string> => {
+const generateReceiptNo = async (session: mongoose.ClientSession): Promise<string> => {
     const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-    const lastPayment = await Payment.findOne({ receiptNo: new RegExp(`^REC-${dateStr}-`) }).sort({ receiptNo: -1 });
+    const lastPayment = await Payment.findOne({ receiptNo: new RegExp(`^REC-${dateStr}-`) }).sort({ receiptNo: -1 }).session(session);
     
     let nextNum = 1;
     if (lastPayment) {
@@ -97,7 +97,7 @@ export const makePayment = async (req: Request, res: Response): Promise<void> =>
             if (amountToAllocate <= 0) continue;
 
             // Create payment record
-            const receiptNo = await generateReceiptNo();
+            const receiptNo = await generateReceiptNo(session);
             const payment = new Payment({
                 feeStructureId: fee._id,
                 amountPaid: amountToAllocate,

@@ -37,12 +37,16 @@ export const isAuthenticated = async (req: Request, res: Response, next: NextFun
         }
 
         // Optional: Verify user still exists in DB
-        const user = await User.findById(decoded.userId).select('isActive');
+        const user = await User.findById(decoded.userId).select('isActive sessionVersion');
         if (!user || !user.isActive) {
             res.status(401).json({ success: false, message: 'User not found or inactive' });
             return;
         }
 
+        if ((decoded.sessionVersion ?? 0) !== (user.sessionVersion ?? 0)) {
+            res.status(401).json({ success: false, message: 'Please sign in again.' });
+            return;
+        }
         req.user = decoded;
         next();
     } catch (error) {

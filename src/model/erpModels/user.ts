@@ -69,9 +69,11 @@ export interface IStaffProfile {
 }
 
 export interface IUser extends Document {
-    phone: string;
+    phone?: string;
     role: 'student' | 'user';
     accessLevel?: 'staff' | 'admin' | 'superadmin' | 'student';
+    passwordHash?: string;
+    sessionVersion?: number;
     otp?: string;
     otpExpiry?: Date;
     isActive: boolean;
@@ -158,9 +160,11 @@ const staffProfileSchema = new Schema<IStaffProfile>({
 });
 
 const userSchema = new Schema<IUser>({
-    phone: { type: String, required: true, unique: true, index: true },
+    phone: { type: String, trim: true, required() { return this.role !== 'student'; } },
     role: { type: String, enum: ['student', 'user'], required: true, index: true },
     accessLevel: { type: String, enum: ['staff', 'admin', 'superadmin', 'student'], default: 'student' },
+    passwordHash: { type: String, select: false },
+    sessionVersion: { type: Number, default: 0 },
     otp: String,
     otpExpiry: Date,
     isActive: { type: Boolean, default: true },
@@ -176,6 +180,7 @@ const userSchema = new Schema<IUser>({
 }, { timestamps: true });
 
 userSchema.index({ "accessLevel": 1 });
+userSchema.index({ phone: 1, role: 1 }, { unique: true, partialFilterExpression: { role: 'user' } });
 
 const User = mongoose.model<IUser>('User', userSchema);
 export default User;

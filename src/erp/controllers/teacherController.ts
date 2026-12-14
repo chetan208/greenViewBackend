@@ -6,7 +6,7 @@ export const createTeacher = async (req: Request, res: Response): Promise<void> 
     try {
         const data = req.body;
 
-        const existing = await User.findOne({ phone: data.phone });
+        const existing = await User.findOne({ phone: data.phone, role: 'user' });
         if (existing) {
             res.status(400).json({ success: false, message: 'Phone number already registered' });
             return;

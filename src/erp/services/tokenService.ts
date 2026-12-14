@@ -6,7 +6,8 @@ const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
 
 export interface TokenPayload {
     userId: string;
-    phone: string;
+    sessionVersion?: number;
+    phone?: string;
     role: string;
     accessLevel?: string;
     post?: string;
@@ -15,6 +16,7 @@ export interface TokenPayload {
 export const generateToken = (user: IUser): string => {
     const payload: TokenPayload = {
         userId: user._id.toString(),
+        sessionVersion: user.sessionVersion ?? 0,
         phone: user.phone,
         role: user.role,
         accessLevel: user.accessLevel,

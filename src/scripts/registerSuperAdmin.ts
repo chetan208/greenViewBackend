@@ -12,7 +12,7 @@ async function registerSuperAdmin() {
 
     const phone = '7018152657';
 
-    let user = await User.findOne({ phone });
+    let user = await User.findOne({ phone, role: 'user' });
     if (user) {
       console.log('User already exists:', user.name, user.phone, 'Role:', user.role, 'AccessLevel:', user.accessLevel);
       user.role = 'user';
@@ -38,7 +38,7 @@ async function registerSuperAdmin() {
     }
 
     console.log('\n--- VERIFYING USER ---');
-    const verified = await User.findOne({ phone }).select('-otp -otpExpiry');
+    const verified = await User.findOne({ phone, role: 'user' }).select('-otp -otpExpiry');
     console.log(verified);
 
     await mongoose.disconnect();

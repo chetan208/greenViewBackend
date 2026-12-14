@@ -87,7 +87,7 @@ const otpLimiter = rateLimit({
     message: { success: false, message: 'Too many OTP requests. Try again after an hour.' }
 });
 app.use('/api/auth/send-otp', otpLimiter);
-app.use('/api/auth/verify-otp', rateLimit({ windowMs: 5 * 60 * 1000, max: 25,
+app.use(['/api/auth/password', '/api/auth/login'], rateLimit({ windowMs: 5 * 60 * 1000, max: 25,
     message: { success: false, message: 'Too many verification attempts. Try again in five minutes.' }
 }));
 

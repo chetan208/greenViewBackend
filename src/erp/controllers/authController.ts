@@ -1,8 +1,12 @@
+import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { promisify } from 'node:util';
 import { Request, Response } from 'express';
 import User from '../../model/erpModels/user';
 import { generateOtp, emailOtpDigest, sendOtpEmail } from '../services/otpService';
 import { generateToken } from '../services/tokenService';
 import { getNextCloudinaryInstance, getCloudinaryInstanceByName } from '../../../config/cloudinary';
+
+const deriveKey = promisify(scrypt);
 
 function normalizeEmail(value: unknown) {
     if (typeof value !== 'string') return '';
@@ -13,7 +17,7 @@ function normalizeEmail(value: unknown) {
 // Legacy staff records can have mixed-case addresses. Shared addresses cannot identify one account.
 async function findStaff(email: string) {
     const users = await User.find({ email, role: 'user', isActive: true })
-        .collation({ locale: 'en', strength: 2 }).select('_id').limit(2);
+        .collation({ locale: 'en', strength: 2 }).select('+passwordHash').limit(2);
     return users.length === 1 ? users[0] : null;
 }
 
@@ -29,12 +33,21 @@ export const sendOtp = async (req: Request, res: Response): Promise<void> => {
             res.status(403).json({ success: false, message: 'We could not match this email to an active account. Please contact the school admin.' });
             return;
         }
+        const purpose = req.body.purpose;
+        if (purpose !== 'setup' && purpose !== 'reset') {
+            res.status(400).json({ success: false, message: 'Choose password setup or reset.' });
+            return;
+        }
+        if (purpose === 'setup' && staff.passwordHash) {
+            res.status(409).json({ success: false, message: 'A password already exists. Sign in or choose Forgot password.' });
+            return;
+        }
         if (!process.env.RESEND_API_KEY) {
             res.status(503).json({ success: false, message: 'Email login is awaiting configuration.' });
             return;
         }
         const code = generateOtp();
-        const digest = emailOtpDigest(email, code);
+        const digest = emailOtpDigest(email, code, purpose);
         const now = Date.now();
         const validityMs = 5 * 60_000;
         const cooldownMs = 30_000;
@@ -63,25 +76,71 @@ export const sendOtp = async (req: Request, res: Response): Promise<void> => {
     }
 };
 
-export const verifyOtp = async (req: Request, res: Response): Promise<void> => {
+export const savePassword = async (req: Request, res: Response): Promise<void> => {
     try {
         const email = normalizeEmail(req.body?.email);
+        if (!process.env.RESEND_API_KEY) {
+            res.status(503).json({ success: false, message: 'Email login is awaiting configuration.' });
+            return;
+        }
         const otp = req.body?.otp;
         if (!email || typeof otp !== 'string' || !/^\d{6}$/.test(otp)) {
             res.status(400).json({ success: false, message: 'Enter your registered email and six-digit code.' });
             return;
         }
-        if (!process.env.RESEND_API_KEY) {
-            res.status(503).json({ success: false, message: 'Email login is awaiting configuration.' });
+        const { password, purpose } = req.body;
+        if (typeof password !== 'string' || password.length < 8 || password.length > 128 ||
+            (purpose !== 'setup' && purpose !== 'reset')) {
+            res.status(400).json({ success: false, message: 'Choose a password of 8 to 128 characters.' });
             return;
         }
         const staff = await findStaff(email);
-        const user = staff && await User.findOneAndUpdate({
-            _id: staff._id, email, role: 'user', isActive: true,
-            otp: emailOtpDigest(email, otp), otpExpiry: { $gt: new Date() }
-        }, { $unset: { otp: 1, otpExpiry: 1 } }).collation({ locale: 'en', strength: 2 });
-        if (!user) {
+        const digest = emailOtpDigest(email, otp, purpose);
+        if (!staff || staff.otp !== digest || !staff.otpExpiry || staff.otpExpiry <= new Date()) {
             res.status(401).json({ success: false, message: 'Invalid or expired code.' });
+            return;
+        }
+        const salt = randomBytes(16).toString('hex');
+        const hash = await deriveKey(password, salt, 64) as Buffer;
+        const updated = await User.updateOne({
+            _id: staff._id, email, role: 'user', isActive: true, otp: digest, otpExpiry: { $gt: new Date() },
+            ...(purpose === 'setup' ? { passwordHash: null } : {})
+        }, {
+            $set: { passwordHash: salt + ':' + hash.toString('hex') },
+            $inc: { sessionVersion: 1 },
+            $unset: { otp: 1, otpExpiry: 1 }
+        }).collation({ locale: 'en', strength: 2 });
+        if (!updated.modifiedCount) {
+            res.status(401).json({ success: false, message: 'Request a new code and try again.' });
+            return;
+        }
+        res.json({ success: true, message: 'Password saved. Sign in with your new password.' });
+    } catch {
+        res.status(500).json({ success: false, message: 'Unable to save your password.' });
+    }
+};
+
+export const login = async (req: Request, res: Response): Promise<void> => {
+    try {
+        const email = normalizeEmail(req.body?.email);
+        const password = req.body?.password;
+        if (!email || typeof password !== 'string' || !password || password.length > 128) {
+            res.status(400).json({ success: false, message: 'Enter your registered email and password.' });
+            return;
+        }
+        const user = await findStaff(email);
+        if (!user) {
+            res.status(403).json({ success: false, message: 'We could not match this email to an active account. Please contact the school admin.' });
+            return;
+        }
+        if (!user.passwordHash) {
+            res.status(403).json({ success: false, message: 'Use Set up password to activate password login.' });
+            return;
+        }
+        const [salt, stored] = user.passwordHash.split(':');
+        const actual = await deriveKey(password, salt, 64) as Buffer;
+        if (!timingSafeEqual(actual, Buffer.from(stored, 'hex'))) {
+            res.status(401).json({ success: false, message: 'Incorrect password.' });
             return;
         }
 
@@ -110,8 +169,8 @@ export const verifyOtp = async (req: Request, res: Response): Promise<void> => {
             }
         });
     } catch (error) {
-        console.error('Verify OTP error:', error);
-        res.status(500).json({ success: false, message: 'Failed to verify OTP' });
+        console.error('Login error:', error);
+        res.status(500).json({ success: false, message: 'Unable to sign in' });
     }
 };
 
