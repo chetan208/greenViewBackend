@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import ClassMonthlyFee from '../../model/erpModels/classMonthlyFee';
-import Class from '../../model/erpModels/class';
+import Class, { IClass } from '../../model/erpModels/class';
 import { IStudentSession } from '../../model/erpModels/studentSession';
 import TransportFee from '../../model/erpModels/transportFee';
 import FeeStructure from '../../model/erpModels/feeStructure';
@@ -63,6 +63,15 @@ export const calculateMonthlyFee = async (
         }
     }
 
+    return buildMonthlyFee(studentSession, monthStr, className, isAdmissionMonth, previousSessionDues, classFees, schoolBusCharges);
+};
+
+export const buildMonthlyFee = (
+    studentSession: IStudentSession, monthStr: string, className: string,
+    isAdmissionMonth: boolean, previousSessionDues: number,
+    classFees: IClass | import('../../model/erpModels/classMonthlyFee').IClassMonthlyFee,
+    schoolBusCharges: number
+) => {
     // 3. Apply Student Discounts
     const tuitionFee = Math.max(0, (classFees.tuitionFee || 0) - (studentSession.discountTuition || 0));
     const admissionFee = isAdmissionMonth ? Math.max(0, (classFees.admissionFee || 0) - (studentSession.discountAdmission || 0)) : 0;

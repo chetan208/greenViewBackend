@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import FeeStructure from '../../model/erpModels/feeStructure';
+import { syncSessionFees } from '../services/sessionFeeSync';
 import Payment from '../../model/erpModels/payment';
 import Session from '../../model/erpModels/session';
 import StudentSession from '../../model/erpModels/studentSession';
@@ -202,6 +203,26 @@ export const getFeeStats = async (req: Request, res: Response): Promise<void> =>
     }
 };
 
+export const syncIncomeAnalysis = async (req: Request, res: Response): Promise<void> => {
+    const year = req.body?.session;
+    if (typeof year !== 'string' || !/^\d{4}-(?:\d{2}|\d{4})$/.test(year)) {
+        res.status(400).json({ success: false, message: 'Select an academic session.' });
+        return;
+    }
+    try {
+        const term = await Session.findOne({ year });
+        if (!term) {
+            res.status(404).json({ success: false, message: 'Session not found.' });
+            return;
+        }
+        const result = await syncSessionFees(term);
+        res.json({ success: true, ...result });
+    } catch (error) {
+        console.error('Fee sync failed', error instanceof Error ? error.name : 'Unknown error');
+        res.status(500).json({ success: false, message: 'Fee sync failed. Please retry.' });
+    }
+};
+
 export const getIncomeAnalysis = async (req: Request, res: Response): Promise<void> => {
     try {
         const { session } = req.query;
@@ -287,7 +308,7 @@ export const getIncomeAnalysis = async (req: Request, res: Response): Promise<vo
             const studentFees = feesByStudentSession.get(sId) || [];
 
             studentFees.forEach(fee => {
-                const monthKey = fee.month;
+                const monthKey = getMonthName(fee.month);
 
                 if (!monthsMap[monthKey]) {
                     monthsMap[monthKey] = {

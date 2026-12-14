@@ -212,6 +212,15 @@ export const getStudents = async (req: Request, res: Response): Promise<void> =>
 
         const filter: any = { sessionId: activeSessionId };
         if (classIdStr) filter.classId = classIdStr;
+        // Include sections from imported rosters, even when the class setup is incomplete.
+        const sections = req.query.includeSections === 'true'
+            ? await StudentSession.distinct('section', filter)
+            : undefined;
+        const section = typeof req.query.section === 'string' ? req.query.section.trim() : '';
+        if (section) {
+            const escaped = section.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            filter.section = new RegExp(`^\\s*${escaped}\\s*$`, 'i');
+        }
 
         // Search strictly on Student Name OR Admission Number
         if (searchStr) {
@@ -251,6 +260,7 @@ export const getStudents = async (req: Request, res: Response): Promise<void> =>
         res.status(200).json({ 
             success: true, 
             students: validSessions,
+            sections,
             total,
             pagination: { 
                 total, 

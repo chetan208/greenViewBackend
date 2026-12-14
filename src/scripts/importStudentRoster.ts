@@ -10,14 +10,14 @@ import AdmissionCounter from '../model/erpModels/admissionCounter';
 import { getClassSetKey } from '../erp/services/admissionNumberService';
 
 interface Row {
-    grade: number; row: number; name: string; phone?: string; admissionNo?: number;
+    grade: number | 'LKG' | 'UKG'; row: number; name: string; phone?: string; admissionNo?: number;
     fatherName?: string; motherName?: string; dob?: string; sex?: string;
-    aadhaarNumber?: string; section?: string; station?: string;
+    aadhaarNumber?: string; section?: string; station?: string; address?: string; socialCategory?: string; dateOfAdmission?: string;
 }
 
 async function run() {
     const rows: Row[] = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-    if (!rows.length || rows.some(r => ![1,3,4,5,6,7,8,9,10,11].includes(r.grade) || !r.name.trim())) {
+    if (!rows.length || rows.some(r => ![1,3,4,5,6,7,8,9,10,11,'LKG','UKG'].includes(r.grade) || !r.name.trim())) {
         throw new Error('Invalid source roster');
     }
     const apply = process.argv[3] === '--apply';
@@ -57,22 +57,26 @@ async function run() {
     const imported = await mongoose.connection.transaction(async session => {
         const enrollments = await StudentSession.find({ sessionId: term._id }).session(session).lean();
         if (enrollments.length !== original.length) throw new Error('Roster changed during import');
-        let card = Math.max(0, ...enrollments.map(e => Number(/^CLA-(\d+)$/.exec(e.cardNo)?.[1]) || 0));
+        const usedCards = new Set(enrollments.map(e => e.cardNo));
         const users = pending.map(r => new User({
             role: 'student', name: r.name, phone: r.phone, studentProfile: {
                 fatherName: r.fatherName, motherName: r.motherName, dob: r.dob,
-                sex: r.sex, aadhaarNumber: r.aadhaarNumber
+                sex: r.sex, aadhaarNumber: r.aadhaarNumber, address: r.address, socialCategory: r.socialCategory
             }
         }));
         const maxAdmission = new Map<string, number>();
         const entries = pending.map((r,i) => {
-            const target = classes.find(c => c.className === 'Class ' + r.grade);
+            const target = classes.find(c => c.className === (typeof r.grade === 'number' ? 'Class ' + r.grade : r.grade));
             if (!target) throw new Error('Missing class ' + r.grade);
             const key = getClassSetKey(target.className);
             if (r.admissionNo) maxAdmission.set(key, Math.max(maxAdmission.get(key) || 0, r.admissionNo));
-            return new StudentSession({ userId: users[i]._id, sessionId: term._id,
+            const prefix = target.className.slice(0,3).toUpperCase() + '-';
+            const next = 1 + Math.max(0, ...Array.from(usedCards, id => id.startsWith(prefix) ? Number(id.slice(prefix.length)) || 0 : 0));
+            const cardNo = prefix + String(next).padStart(3, '0');
+            usedCards.add(cardNo);
+            return new StudentSession({ userId: users[i]._id, sessionId: term._id, dateOfAdmission: r.dateOfAdmission,
                 classId: target._id, section: r.section, station: r.station, admissionNo: r.admissionNo,
-                cardNo: 'CLA-' + String(++card).padStart(3,'0') });
+                cardNo });
         });
         await User.insertMany(users, { session });
         await StudentSession.insertMany(entries, { session });
